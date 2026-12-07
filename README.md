@@ -42,7 +42,7 @@ https://stae-study.streamlit.app
 | Validation | pydantic models for the schedule JSON |
 | Data | SQLite through the standard library `sqlite3`, pandas for aggregation |
 | Config | `python-dotenv` for `.env`, Streamlit secrets as fallback |
-| Quality | pytest, ruff, GitHub Actions |
+| Quality | pytest, ruff, GitHub Actions (tests on 3.11/3.12, Docker build and smoke test) |
 
 ## Architecture
 
@@ -104,7 +104,9 @@ docker build -t study-coach .
 docker run -p 8501:8501 -e GROQ_API_KEY=your_key -v study-data:/data study-coach
 ```
 
-The image uses `python:3.12-slim` and stores the database on a `/data` volume. Docker was not available when the Dockerfile was written, so it has not been built or run yet.
+The image uses `python:3.12-slim`, runs as an unprivileged user, stores the database on a `/data` volume and has a `HEALTHCHECK` against Streamlit's `/_stcore/health` endpoint. Without `-e GROQ_API_KEY` the container still runs and uses the local planner.
+
+The `docker` job in CI builds the image on every push and pull request, starts it with a named volume, waits for the health endpoint to return `ok` and the container to report healthy, writes a session from inside the container, and then checks that a fresh container on the same volume reads it back.
 
 ## Design decisions and trade-offs
 
