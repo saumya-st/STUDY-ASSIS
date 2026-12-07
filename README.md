@@ -18,8 +18,19 @@ https://stae-study.streamlit.app
 
 ### Screenshots
 
-<!-- TODO: add docs/screenshots/plan.png (generated plan with time distribution chart) -->
-<!-- TODO: add docs/screenshots/history.png (metrics row, session history and focus trend) -->
+Captured from a local run with nine sample sessions and no `GROQ_API_KEY`, so the plan shown is the local fallback planner.
+
+**Metrics and planner input**
+
+![Header with streak, sessions, average focus and hours tiles above the subject, time window and priority inputs](docs/screenshots/overview.png)
+
+**Generated plan and time distribution**
+
+![Time-blocked plan for Math, Physics and DSA from 9:00 AM to 12:00 PM with breaks and a review block, followed by a bar chart of hours per subject](docs/screenshots/plan.png)
+
+**Session history and focus trend**
+
+![Session history table with date, subjects, hours, focus score and streak columns, above a focus score trend line chart](docs/screenshots/history.png)
 
 ## Key features
 
