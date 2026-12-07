@@ -9,14 +9,26 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
 
 import requests
+
+from .schedule import (
+    Schedule,
+    ScheduleError,
+    build_fallback_schedule,
+    json_instructions,
+    parse_schedule,
+)
 
 logger = logging.getLogger("study_coach")
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_MODEL = "openai/gpt-oss-120b"
 REQUEST_TIMEOUT = 30
+PLAN_ATTEMPTS = 2
 
 
 class GroqError(Exception):
@@ -43,27 +55,30 @@ def resolve_model() -> str:
     return os.environ.get("GROQ_MODEL", "") or _secret("GROQ_MODEL") or DEFAULT_MODEL
 
 
-def chat(prompt: str, system: str = "") -> str:
-    """Send a single-turn chat completion to Groq and return the reply text."""
+def chat(prompt: str, system: str = "", json_mode: bool = False) -> str:
+    """Send a single-turn chat completion to Groq and return the reply text.
+
+    With ``json_mode`` the request asks Groq for a JSON object response.
+    """
     api_key = resolve_api_key()
     if not api_key:
         raise GroqError("GROQ_API_KEY not found. Add it to your .env file or Streamlit secrets.")
+    payload = {
+        "model": resolve_model(),
+        "messages": [
+            {"role": "system", "content": system or "You are a helpful academic assistant."},
+            {"role": "user", "content": prompt},
+        ],
+        "max_tokens": 2048 if json_mode else 1024,
+        "temperature": 0.3 if json_mode else 0.7,
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
     try:
         resp = requests.post(
             GROQ_URL,
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={
-                "model": resolve_model(),
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": system or "You are a helpful academic assistant.",
-                    },
-                    {"role": "user", "content": prompt},
-                ],
-                "max_tokens": 1024,
-                "temperature": 0.7,
-            },
+            json=payload,
             timeout=REQUEST_TIMEOUT,
         )
         resp.raise_for_status()
@@ -79,18 +94,29 @@ def chat(prompt: str, system: str = "") -> str:
         raise GroqError(f"Error: {e}") from e
 
 
-def generate_study_plan(
-    subjects: list[str],
-    hours: float,
+@dataclass
+class PlanResult:
+    """A validated schedule plus where it came from.
+
+    ``source`` is ``"groq"`` when the model produced a valid schedule and ``"fallback"`` when
+    it was computed locally; ``note`` explains why the fallback was used.
+    """
+
+    schedule: Schedule
+    source: Literal["groq", "fallback"]
+    note: str = ""
+
+
+def _plan_prompt(
     priorities: dict[str, int],
-    start_time: datetime.time = datetime.time(9, 0),
-    end_time: datetime.time = datetime.time(12, 0),
+    hours: float,
+    start_time: datetime.time,
+    end_time: datetime.time,
 ) -> str:
-    """Ask the model for a time-blocked schedule; ``subjects`` is kept for call compatibility."""
     priority_str = ", ".join(f"{s} (priority {p}/5)" for s, p in priorities.items())
     start = start_time.strftime("%I:%M %p")
     end = end_time.strftime("%I:%M %p")
-    prompt = f"""
+    return f"""
 Create a detailed, time-blocked study schedule.
 
 Subjects with priorities: {priority_str}
@@ -102,10 +128,54 @@ Rules:
 - Allocate more time to higher-priority subjects
 - Include 5-minute breaks every 45 minutes (Pomodoro-style)
 - Add one 15-minute review block before end time
-- Format as a clean numbered schedule with real clock times (e.g. 9:00 AM - 9:45 AM)
-- End with a short motivational sentence
-"""
-    return chat(prompt, system="You are a concise, encouraging academic coach.")
+- Put a short motivational sentence in "motivation"
+{json_instructions(start_time, end_time)}"""
+
+
+def generate_study_plan(
+    subjects: Sequence[str],
+    hours: float,
+    priorities: dict[str, int],
+    start_time: datetime.time = datetime.time(9, 0),
+    end_time: datetime.time = datetime.time(12, 0),
+) -> PlanResult:
+    """Ask the model for a JSON schedule, validate it, retry once, then fall back locally.
+
+    Raises :class:`GroqError` only when no API key is configured, so the UI can tell the
+    user; every other failure ends in the local fallback schedule.
+    """
+    subjects = list(subjects) or list(priorities)
+    priorities = {s: priorities.get(s, 3) for s in subjects}
+    base_prompt = _plan_prompt(priorities, hours, start_time, end_time)
+    system = "You are a concise, encouraging academic coach. You reply with JSON only."
+
+    prompt = base_prompt
+    reason = ""
+    for attempt in range(1, PLAN_ATTEMPTS + 1):
+        try:
+            raw = chat(prompt, system=system, json_mode=True)
+        except GroqError as e:
+            if not resolve_api_key():
+                raise
+            reason = str(e)
+            logger.warning("Plan attempt %d failed: %s", attempt, reason)
+            continue
+        try:
+            schedule = parse_schedule(raw, start_time, end_time, subjects)
+            return PlanResult(schedule=schedule, source="groq")
+        except ScheduleError as e:
+            reason = f"invalid schedule: {e}"
+            logger.warning("Plan attempt %d rejected: %s", attempt, e)
+            prompt = (
+                f"{base_prompt}\nYour previous reply was rejected because {e}. "
+                "Reply again with a corrected JSON object only."
+            )
+
+    return PlanResult(
+        schedule=build_fallback_schedule(subjects, priorities, start_time, end_time),
+        source="fallback",
+        note=f"The model did not return a usable schedule ({reason}).",
+    )
 
 
 def get_ai_feedback(plan: str, focus_history: list[int]) -> str:

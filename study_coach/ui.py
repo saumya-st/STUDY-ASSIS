@@ -85,6 +85,19 @@ THEME_CSS = """
         background: linear-gradient(90deg, #e9648b, #f48fb1, #ce93d8);
     }
 
+    /* Plan rows */
+    .plan-row {
+        display: flex; gap: 1rem; align-items: baseline;
+        padding: 0.35rem 0; border-bottom: 1px dashed #f5b8cb;
+    }
+    .plan-row:last-of-type { border-bottom: none; }
+    .plan-time { min-width: 11rem; font-weight: 600; color: #e9648b; }
+    .plan-label { flex: 1; }
+    .plan-mins { color: #b07a8a; font-size: 0.8rem; }
+    .plan-break .plan-label, .plan-break .plan-time { color: #b07a8a; font-weight: 400; }
+    .plan-review .plan-label { font-style: italic; }
+    .plan-motivation { margin: 0.75rem 0 0; color: #880e4f; font-style: italic; }
+
     /* Buttons */
     .stButton > button {
         background: #e9648b !important;

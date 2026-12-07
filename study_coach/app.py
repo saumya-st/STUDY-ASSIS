@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import datetime
+import html
 
 import pandas as pd
 import streamlit as st
 
-from .ai import GroqError, generate_study_plan, get_ai_feedback
-from .analytics import export_csv, focus_trend, summarize, time_distribution
+from .ai import GroqError, PlanResult, generate_study_plan, get_ai_feedback
+from .analytics import export_csv, focus_trend, summarize
 from .db import SessionLog, load_sessions, save_session
+from .schedule import Schedule, build_fallback_schedule
 from .ui import inject_css, metric_tile
 
 PAGE_TITLE = "AI Study Coach"
@@ -23,6 +25,27 @@ def _study_window_hours(start_time: datetime.time, end_time: datetime.time) -> f
     if end_dt <= start_dt:
         end_dt += datetime.timedelta(days=1)
     return round((end_dt - start_dt).seconds / 3600, 2)
+
+
+def _clock(hhmm: str) -> str:
+    return datetime.datetime.strptime(hhmm, "%H:%M").strftime("%I:%M %p").lstrip("0")
+
+
+def _schedule_html(schedule: Schedule) -> str:
+    rows = []
+    for block in schedule.blocks:
+        rows.append(
+            f'<div class="plan-row plan-{block.kind}">'
+            f'<span class="plan-time">{_clock(block.start)} – {_clock(block.end)}</span>'
+            f'<span class="plan-label">{html.escape(block.label)}</span>'
+            f'<span class="plan-mins">{block.minutes} min</span></div>'
+        )
+    motivation = (
+        f'<p class="plan-motivation">{html.escape(schedule.motivation)}</p>'
+        if schedule.motivation
+        else ""
+    )
+    return '<div class="plan-card">' + "".join(rows) + motivation + "</div>"
 
 
 def main() -> None:
@@ -116,43 +139,50 @@ def main() -> None:
         else:
             try:
                 with st.spinner("✨ Crafting your personalised plan…"):
-                    plan = generate_study_plan(subjects, hours, priorities, start_time, end_time)
-                st.session_state.plan = plan
-                st.session_state.last_subjects = subjects
-                st.session_state.last_hours = hours
+                    result = generate_study_plan(subjects, hours, priorities, start_time, end_time)
             except GroqError as e:
-                st.error(f"⚠️ {e}")
+                result = PlanResult(
+                    schedule=build_fallback_schedule(subjects, priorities, start_time, end_time),
+                    source="fallback",
+                    note=f"{e} Showing a locally computed plan instead.",
+                )
+            st.session_state.plan = result
+            st.session_state.feedback = None
+            st.session_state.last_subjects = subjects
+            st.session_state.last_hours = hours
 
-            if st.session_state.plan:
+            if result.source == "groq":
                 history = df_all["focus_score"].tail(5).tolist() if not df_all.empty else []
                 try:
                     with st.spinner("💬 Getting AI feedback…"):
-                        st.session_state.feedback = get_ai_feedback(st.session_state.plan, history)
+                        st.session_state.feedback = get_ai_feedback(
+                            result.schedule.to_text(), history
+                        )
                 except GroqError as e:
                     st.error(f"⚠️ {e}")
 
     # Show plan
-    if st.session_state.plan:
+    result: PlanResult | None = st.session_state.plan
+    if result:
         st.markdown("---")
         st.markdown('<div class="section-label">📅 Your Study Plan</div>', unsafe_allow_html=True)
-        st.markdown(
-            f'<div class="plan-card">{st.session_state.plan.replace(chr(10), "<br>")}</div>',
-            unsafe_allow_html=True,
-        )
+        if result.source == "fallback":
+            st.info(f"ℹ️ {result.note}")
+        st.markdown(_schedule_html(result.schedule), unsafe_allow_html=True)
 
         if st.session_state.feedback:
             with st.expander("💬 AI Feedback on your plan", expanded=True):
                 st.markdown(st.session_state.feedback)
 
-        if len(st.session_state.last_subjects) > 1:
+        study = result.schedule.study_minutes()
+        if len(study) > 1:
             st.markdown(
                 '<div class="section-label">📊 Time Distribution</div>', unsafe_allow_html=True
             )
-            times = time_distribution(
-                st.session_state.last_subjects, priorities, st.session_state.last_hours
-            )
+            hours_by_subject = {s: round(m / 60, 2) for s, m in study.items()}
             st.bar_chart(
-                pd.DataFrame.from_dict(times, orient="index", columns=["Hours"]), color=ACCENT
+                pd.DataFrame.from_dict(hours_by_subject, orient="index", columns=["Hours"]),
+                color=ACCENT,
             )
 
         st.success("✅ Plan ready. Open the first block and start. You've got this! ⚡")
