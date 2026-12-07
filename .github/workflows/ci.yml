@@ -36,3 +36,54 @@ jobs:
 
       - name: Smoke import
         run: python -c "import study_coach.analytics, study_coach.db, study_coach.ai"
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -t study-coach:ci .
+
+      - name: Start container
+        run: |
+          docker volume create study-data
+          docker run -d --name study-coach -p 8501:8501 -v study-data:/data study-coach:ci
+
+      - name: Wait for the health endpoint
+        run: |
+          for i in $(seq 1 30); do
+            if [ "$(curl -fsS http://localhost:8501/_stcore/health || true)" = "ok" ]; then
+              echo "healthy after ${i}s"; exit 0
+            fi
+            sleep 1
+          done
+          docker logs study-coach
+          exit 1
+
+      - name: Main page is served
+        run: curl -fsS http://localhost:8501/ | grep -qi "streamlit"
+
+      - name: Docker HEALTHCHECK reports healthy
+        run: |
+          for i in $(seq 1 60); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' study-coach)
+            [ "$status" = "healthy" ] && exit 0
+            sleep 1
+          done
+          echo "health status: $status"; exit 1
+
+      - name: Session log is written to the /data volume
+        run: |
+          docker exec study-coach python -c "from study_coach import db; db.save_session(db.SessionLog('2026-01-01', 'Math', 1.0, 7, 1)); print(db.db_path())"
+          docker exec study-coach test -f /data/study_coach.db
+
+      - name: Data survives a fresh container on the same volume
+        run: |
+          docker rm -f study-coach
+          docker run --rm -v study-data:/data study-coach:ci \
+            python -c "from study_coach import db; df = db.load_sessions(); print(df); assert len(df) == 1"
+
+      - name: Container logs
+        if: always()
+        run: docker logs study-coach || true
